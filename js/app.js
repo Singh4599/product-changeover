@@ -58,7 +58,22 @@ window.setActiveUnit = function(unit) {
   document.getElementById('unit-btn-11')?.classList.toggle('active', unit === 'Unit 11');
   document.getElementById('unit-btn-12')?.classList.toggle('active', unit === 'Unit 12');
   renderSidebarStats();
-  renderSidebarDates();
+  if (searchQuery) {
+    window.onSearchChange(searchQuery);
+  } else {
+    renderSidebarDates();
+  }
+  const recs = unitRecords();
+  if (recs.length) {
+    const targetDate = (selectedDate && recs.some(r => r.date === selectedDate))
+      ? selectedDate
+      : recs[0].date;
+    selectDate(targetDate);
+  } else {
+    selectedDate = null;
+    const tbody = document.getElementById('pco-tbody');
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:30px;color:#94A3B8;font-size:13px;">No records for ${activeUnit}.</td></tr>`;
+  }
 };
 
 function initUnitToggle() {
@@ -95,7 +110,7 @@ function minutesToTime(m) {
 
 // ── LIFETIME DATA GENERATION ──────────────────────────────────────────────────
 // Runs from April 1, 2026 → today. Each new day auto-adds records. Seeded = deterministic.
-function generateAllRecords() {
+function generateUnitRecords(unit, seedOffset, idSuffix) {
   const records = [];
   const start = new Date('2026-04-01T00:00:00');
   const today = new Date();
@@ -112,8 +127,8 @@ function generateAllRecords() {
       const dateStr = `${y}-${mo}-${d}`;
       const dayName = DAYS[dow];
 
-      // Seeded RNG per day (using integer day offset from epoch)
-      const seed = (cur.getTime() / 86400000) | 0;
+      // Seeded RNG per day + unit (using integer day offset from epoch)
+      const seed = ((cur.getTime() / 86400000) | 0) + seedOffset;
       const rng = seedRng(seed);
 
       // Shuffle products for today — simple sequential, no repeats
@@ -135,10 +150,11 @@ function generateAllRecords() {
         const nextProduct = pool[(i + 1) % pool.length];
         const worker = WORKERS[Math.floor(rng() * WORKERS.length)];
         const supervisor = SUPERVISORS[Math.floor(rng() * SUPERVISORS.length)];
-        const id = `PCO-${y}${mo}${d}-${String(globalIdx).padStart(4, '0')}`;
+        const id = `PCO-${y}${mo}${d}${idSuffix}-${String(globalIdx).padStart(4, '0')}`;
 
         records.push({
           id,
+          unit,
           srNo: i + 1,
           globalIdx,
           date: dateStr,
@@ -162,7 +178,13 @@ function generateAllRecords() {
     }
     cur.setDate(cur.getDate() + 1);
   }
-  return records; // chronological (newest date last)
+  return records;
+}
+
+function generateAllRecords() {
+  const u11 = generateUnitRecords('Unit 11', 0, '');
+  const u12 = generateUnitRecords('Unit 12', 99991, '-U12');
+  return [...u11, ...u12]; // chronological per unit
 }
 
 // ── INIT ──────────────────────────────────────────────────────────────────────
@@ -195,9 +217,10 @@ async function init() {
   renderSidebarStats();
   renderSidebarDates();
 
-  // Auto-select today (or most recent day)
-  if (allRecords.length) {
-    const latestDate = allRecords[0].date;
+  // Auto-select today (or most recent day for active unit)
+  const recs = unitRecords();
+  if (recs.length) {
+    const latestDate = recs[0].date;
     selectDate(latestDate);
   }
 }
@@ -271,7 +294,7 @@ window.selectDate = function (dateStr) {
   selectedDate = dateStr;
   renderSidebarDates(); // re-render to update active class
 
-  const dayRecs = allRecords.filter(r => r.date === dateStr)
+  const dayRecs = unitRecords().filter(r => r.date === dateStr)
     .sort((a, b) => (a.timeMin || 0) - (b.timeMin || 0));
 
   // Update topbar meta
@@ -336,7 +359,7 @@ window.onSearchChange = function (v) {
 
   // Filter dates that have matching records
   const dateMap = {};
-  allRecords.forEach(r => {
+  unitRecords().forEach(r => {
     const matches = r.previousProduct?.toLowerCase().includes(searchQuery) ||
       r.nextProduct?.toLowerCase().includes(searchQuery) ||
       r.cleanedBy?.toLowerCase().includes(searchQuery) ||
@@ -408,8 +431,9 @@ window.deleteRecord = function (id) {
   delete cloudOverrides[id];
 
   // Re-render
-  renderTable(selectedDate);
+  renderSidebarStats();
   renderSidebarDates();
+  if (selectedDate) selectDate(selectedDate);
 };
 
 window.openEditModal = function (id) {
@@ -448,8 +472,9 @@ window.saveEntry = async function () {
   const id = editingId || `PCO-${y}${mo}${dd}-M${Date.now().toString().slice(-4)}`;
   const timeStr = g('m-time')?.value || '09:30 AM';
 
+  const existingRec = editingId ? allRecords.find(r => r.id === editingId) : null;
   const record = {
-    id, date: dateVal,
+    id, unit: existingRec?.unit || activeUnit, date: dateVal,
     displayDate: `${dd}/${mo}/${y}`, dayName: dow,
     monthLabel: fmtMonthLabel(dateVal),
     previousProduct: g('m-prev')?.value || '',
@@ -482,7 +507,7 @@ window.saveEntry = async function () {
 // ── EDIT CURRENT RECORD ───────────────────────────────────────────────────────
 window.editCurrentRecord = function () {
   if (selectedDate) {
-    const dayRecs = allRecords.filter(r => r.date === selectedDate);
+    const dayRecs = unitRecords().filter(r => r.date === selectedDate);
     if (dayRecs.length) openEditModal(dayRecs[0].id);
   }
 };
